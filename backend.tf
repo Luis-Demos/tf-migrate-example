@@ -13,7 +13,7 @@
 
 terraform {
   backend "s3" {
-    bucket       = "REPLACE_ME"
+    bucket       = "tf-migrate-example-state-composed-chigger"
     key          = "tf-migrate-example/ec2/terraform.tfstate"
     region       = "eu-west-1"
     encrypt      = true
