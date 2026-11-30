@@ -1,27 +1,45 @@
-# Migrar el estado de Terraform de S3 a HCP Terraform con `tf-migrate`
+# Migrar el estado de Terraform de S3 a HCP Terraform con `tfm`
 
-Este repositorio es un ejemplo mínimo: **una instancia EC2** cuyo estado de Terraform se guarda en un **bucket S3**. El tutorial explica cómo mover ese estado a un **workspace de HCP Terraform** usando la herramienta [`tf-migrate`](https://developer.hashicorp.com/terraform/migrate), **sin destruir ni recrear la instancia**.
+Este repositorio es un ejemplo mínimo: **una instancia EC2** cuyo estado de Terraform se guarda en un **bucket S3**. El tutorial explica cómo mover ese estado a un **workspace de HCP Terraform** con [`tfm`](https://hashicorp-services.github.io/tfm/), la herramienta de migración de HashiCorp Services, **sin destruir ni recrear la instancia**.
 
-Basado en el tutorial oficial de HashiCorp: [Migrate to HCP Terraform in bulk](https://developer.hashicorp.com/terraform/tutorials/cloud/bulk-migrate-hcp).
+> **Aviso:** la documentación de `tfm` indica que su migración de Terraform Community Edition a HCP Terraform (`tfm core …`) está **deprecada** en favor de [`tf-migrate`](https://developer.hashicorp.com/terraform/cloud-docs/migrate/tf-migrate). Sigue funcionando, pero no recibe nuevas funcionalidades. Este tutorial está probado contra **tfm v0.17.0**.
 
 ```
-ANTES                                        DESPUÉS
-─────                                        ───────
-ec2/  ──backend "s3"──►  s3://<bucket>/...   ec2/  ──cloud {}──►  HCP Terraform
-                                                                  └─ proyecto / workspace
-aws_instance.demo  (i-0abc...)               aws_instance.demo  (i-0abc...)  ← mismo ID
+ANTES                                           DESPUÉS
+─────                                           ───────
+repo (raíz) ──backend "s3"──► s3://<bucket>     repo (raíz) ──VCS──► HCP Terraform
+                                                                     └─ workspace "tf-migrate-example"
+aws_instance.demo  (i-0abc...)                  aws_instance.demo  (i-0abc...)  ← mismo ID
 ```
+
+## Cómo funciona `tfm`
+
+`tfm` no modifica tu copia local del repositorio. Trabaja sobre **clones** que descarga en una carpeta de trabajo, y cada paso es un comando:
+
+| # | Comando | Qué hace |
+|---|---|---|
+| 1 | `tfm core clone` | Clona los repos de `repos_to_clone` desde la organización de GitHub a `clone_repos_path`. |
+| 2 | `tfm core init-repos` | Busca directorios con un bloque `backend {}` y genera `terraform_config_metadata.json`. |
+| 3 | `tfm core getstate` | En cada directorio detectado ejecuta `terraform init` y `terraform state pull > .terraform/pulled_terraform.tfstate`. |
+| 4 | `tfm core create-workspaces` | Crea un workspace en HCP Terraform por cada configuración (nombre = repo + ruta). |
+| 5 | `tfm core upload-state` | Sube el `pulled_terraform.tfstate` al workspace correspondiente. |
+| 6 | `tfm core link-vcs` | Conecta cada workspace a su repositorio de GitHub (workspace VCS-driven). |
+| 7 | `tfm core remove-backend` | Elimina el bloque `backend` en una rama nueva `update-backend-AAAAMMDD` y la sube a GitHub (no abre PR). |
+| 8 | `tfm core cleanup` | Borra los clones locales. |
+
+`tfm core migrate --include remove-backend` ejecuta los pasos 1–7 de una vez. En este tutorial los ejecutamos uno a uno para ver qué hace cada uno.
 
 ## Estructura del repositorio
 
 | Ruta | Qué contiene |
 |---|---|
-| `s3-backend/` | *Bootstrap*: crea el bucket S3 (versionado, cifrado, sin acceso público) que guardará el estado. Usa estado **local** y **no se migra**. |
-| `ec2/backend.tf` | Bloque `backend "s3"`. Es el único fichero que `tf-migrate` modificará. |
-| `ec2/versions.tf` | Versiones de Terraform y del provider AWS. |
-| `ec2/main.tf` | Provider, AMI de Amazon Linux 2023 y la instancia `aws_instance.demo`. |
-| `ec2/variables.tf` | Región, tipo de instancia y tags. |
-| `ec2/outputs.tf` | `instance_id` — la prueba de que la instancia no cambia. |
+| `backend.tf` | Bloque `backend "s3"`. Debe estar en la **raíz**: `tfm core remove-backend` solo crea su rama si encuentra el backend en un `.tf` de la raíz. |
+| `versions.tf` | Versiones de Terraform y del provider AWS. |
+| `main.tf` | Provider, AMI de Amazon Linux 2023 y la instancia `aws_instance.demo`. |
+| `variables.tf` | Región, tipo de instancia y tags (todas con valor por defecto). |
+| `outputs.tf` | `instance_id` — la prueba de que la instancia no cambia. |
+| `s3-backend/` | *Bootstrap*: crea el bucket S3 del estado. Usa estado **local** y no tiene bloque `backend`, así que `tfm` lo ignora. |
+| `tfm.hcl.example` | Plantilla del fichero de configuración de `tfm`. |
 
 ---
 
@@ -29,54 +47,47 @@ aws_instance.demo  (i-0abc...)               aws_instance.demo  (i-0abc...)  ←
 
 ### 1.1 Cuentas y permisos
 
-| Requisito | Cómo comprobarlo |
+| Requisito | Notas |
 |---|---|
-| Cuenta de **HCP Terraform** y una **organización** donde puedas crear proyectos y workspaces (rol *Owner* o equipo con *Manage Projects/Workspaces*) | <https://app.terraform.io> |
-| Cuenta de **AWS** con permisos para S3 y EC2 (`s3:*` sobre el bucket, `ec2:RunInstances`, `ec2:Describe*`, `ec2:CreateTags`, `ec2:TerminateInstances`) | `aws sts get-caller-identity` |
-| **VPC por defecto** en la región elegida (o añade `subnet_id` a la instancia) | `aws ec2 describe-vpcs --filters Name=isDefault,Values=true` |
-| Cuenta de **GitHub** y este repositorio en tu cuenta (fork o copia) | `git remote -v` |
-| **Personal Access Token de GitHub** con scope `repo` (lo usa `tf-migrate` para crear la rama y el pull request) | GitHub → Settings → Developer settings → Personal access tokens |
+| **HCP Terraform**: una organización y un **token de usuario o de equipo** con permiso para crear workspaces | `tfm` desaconseja los tokens de organización. User Settings → Tokens. |
+| **Conexión VCS de GitHub** configurada en HCP Terraform **con acceso al repositorio** | Organization Settings → Version Control → Providers. Anota su **OAuth Token ID** (`ot-…`). |
+| **Una organización de GitHub** que contenga el repositorio | `tfm core clone` lista los repos con la API de *organizaciones*: **no funciona con repos de una cuenta personal**. |
+| **Personal Access Token de GitHub** con scope `repo` | Lectura para clonar; escritura para `remove-backend`. |
+| **AWS**: permisos de S3 y EC2 y una **VPC por defecto** en la región | `aws sts get-caller-identity` |
 
 ### 1.2 Herramientas
 
 | Herramienta | Versión | Comprobación |
 |---|---|---|
-| Terraform CLI | **1.10+** (por el bloqueo nativo `use_lockfile` de S3) | `terraform version` |
-| `tf-migrate` | la más reciente | `tf-migrate -version` |
+| Terraform CLI | **1.10+** (por `use_lockfile` en el backend S3) | `terraform version` |
+| `tfm` | 0.17.0 | `./tfm -v` |
 | AWS CLI | v2 | `aws --version` |
-| git | cualquiera reciente | `git --version` |
-
-Instalar `tf-migrate` en macOS:
-
-```bash
-brew tap hashicorp/tap
-brew install hashicorp/tap/tf-migrate
-```
-
-Para otros sistemas, descarga el binario desde <https://releases.hashicorp.com/tf-migrate/>.
+| git | reciente | `git --version` |
 
 ### 1.3 Coste
 
-Una `t3.micro` y un bucket S3 casi vacío durante el tutorial: céntimos (o gratis con la capa gratuita de AWS). La sección 9 lo elimina todo.
+Una `t3.micro` y un bucket S3 casi vacío durante el tutorial: céntimos. La sección 9 lo elimina todo.
 
 ---
 
-## 2. Clonar el repositorio
+## 2. Preparar el repositorio en una organización de GitHub
 
-`tf-migrate` trabaja sobre un repositorio git con remoto en GitHub, así que necesitas tu propia copia (fork) con permisos de escritura.
+Haz un *fork* (o copia) de este repositorio **dentro de una organización de GitHub** y clónalo:
 
 ```bash
-git clone https://github.com/<TU_USUARIO>/tf-migrate-example.git
+git clone https://github.com/<ORG_GITHUB>/tf-migrate-example.git
 cd tf-migrate-example
 ```
 
-Carga tus credenciales de AWS en la terminal (perfil, SSO o variables de entorno) y verifica:
+Comprueba que la conexión VCS de HCP Terraform puede ver ese repositorio: si la conexión es un OAuth App, la organización de GitHub debe haberla autorizado (*Settings → Third-party access*).
+
+Carga tus credenciales de AWS y verifica:
 
 ```bash
 aws sts get-caller-identity
 ```
 
-> Si usas credenciales temporales (SSO / *assumed role*), necesitas también `AWS_SESSION_TOKEN` y caducan. Renuévalas antes de empezar.
+> Con credenciales temporales (SSO / *assumed role*) necesitas también `AWS_SESSION_TOKEN`, y caducan. Renuévalas antes de empezar.
 
 ---
 
@@ -86,24 +97,12 @@ aws sts get-caller-identity
 cd s3-backend
 terraform init
 terraform apply
-```
-
-Escribe `yes`. Al terminar verás algo como:
-
-```
-Outputs:
-
-bucket_name   = "tf-migrate-example-state-happy-otter"
-bucket_region = "eu-west-1"
-```
-
-Anota `bucket_name`. Vuelve a la raíz:
-
-```bash
 cd ..
 ```
 
-> Este directorio guarda su estado en local (`s3-backend/terraform.tfstate`, ignorado por git). **No lo borres**: lo necesitarás para destruir el bucket al final.
+Anota la salida `bucket_name`, por ejemplo `tf-migrate-example-state-happy-otter`.
+
+> El estado de este directorio queda en local (`s3-backend/terraform.tfstate`, ignorado por git). **No lo borres**: lo necesitarás para destruir el bucket al final.
 
 ---
 
@@ -111,7 +110,7 @@ cd ..
 
 ### 4.1 Configurar el backend
 
-Edita `ec2/backend.tf` y sustituye `REPLACE_ME` por tu `bucket_name`. Si cambiaste la región del bucket, ajusta también `region`:
+Edita `backend.tf` y pon tu bucket (y la región, si la cambiaste):
 
 ```hcl
 terraform {
@@ -125,10 +124,10 @@ terraform {
 }
 ```
 
-Haz commit y push. **`tf-migrate prepare` exige que no haya cambios sin commitear.**
+Haz commit y **push**: `tfm` clona el repositorio desde GitHub, no usa tu copia local.
 
 ```bash
-git add ec2/backend.tf
+git add backend.tf
 git commit -m "Configurar backend S3"
 git push origin main
 ```
@@ -136,12 +135,9 @@ git push origin main
 ### 4.2 Crear la instancia
 
 ```bash
-cd ec2
 terraform init
 terraform apply
 ```
-
-Escribe `yes`. Tras ~30 segundos:
 
 ```
 Apply complete! Resources: 1 added, 0 changed, 0 destroyed.
@@ -154,223 +150,252 @@ instance_private_ip = "172.31.20.15"
 
 **Anota el `instance_id`**: es la prueba de que la migración no toca la instancia.
 
-Comprueba dónde está el estado ahora:
-
 ```bash
 aws s3 ls s3://<bucket_name>/tf-migrate-example/ec2/
 terraform state list        # -> data.aws_ami.al2023, aws_instance.demo
-cd ..
 ```
 
 ---
 
-## 5. Autenticarse en HCP Terraform y GitHub
+## 5. Instalar y configurar `tfm`
 
-### 5.1 HCP Terraform
-
-```bash
-terraform login
-```
-
-Responde `yes`, se abre el navegador, genera un token y pégalo en la terminal. Queda guardado en `~/.terraform.d/credentials.tfrc.json` y `tf-migrate` lo usa automáticamente.
-
-### 5.2 GitHub
+Trabaja en una carpeta **fuera** de este repositorio: `tfm` escribe ahí `terraform_config_metadata.json` y los clones, y el fichero de configuración contiene tokens.
 
 ```bash
-export TF_GIT_PAT_TOKEN=<tu_personal_access_token>
+mkdir -p ~/tfm-work && cd ~/tfm-work
 ```
 
-> Nunca guardes este token en un fichero del repositorio.
+### 5.1 Descargar el binario
+
+macOS (Apple Silicon):
+
+```bash
+version="v0.17.0"
+curl -L -o tfm "https://github.com/hashicorp-services/tfm/releases/download/${version}/tfm_darwin_arm64"
+chmod +x tfm
+xattr -d com.apple.quarantine tfm   # el binario no está firmado; sin esto macOS lo bloquea
+./tfm -v
+```
+
+Otros sistemas: usa `tfm_darwin_x86_64`, `tfm_linux_x86_64`, `tfm_linux_arm64` o `tfm_windows_x86_64.exe` de la [página de releases](https://github.com/hashicorp-services/tfm/releases).
+
+### 5.2 Fichero de configuración
+
+Copia la plantilla del repositorio como `.tfm.hcl` en la carpeta de trabajo y rellénala:
+
+```bash
+cp /ruta/a/tf-migrate-example/tfm.hcl.example ~/tfm-work/.tfm.hcl
+```
+
+```hcl
+dst_tfc_hostname = "app.terraform.io"
+dst_tfc_org      = "<tu-organizacion-hcp>"
+dst_tfc_token    = "<token-hcp>"
+
+vcs_type            = "github"
+github_token        = "<github-pat>"
+github_organization = "<ORG_GITHUB>"
+github_username     = "<tu-usuario-github>"
+
+clone_repos_path = "/Users/<tu-usuario>/tfm-work/repos"
+repos_to_clone   = ["tf-migrate-example"]
+
+vcs_provider_id = "ot-XXXXXXXXXXXXXXXX"
+
+commit_message      = "Eliminar el backend S3 tras migrar a HCP Terraform"
+commit_author_name  = "<tu-nombre>"
+commit_author_email = "<tu-email>"
+```
+
+Sin `--config`, `tfm` busca `.tfm.hcl` primero en tu `$HOME` y después en la carpeta actual. Para no usar por error un `~/.tfm.hcl` antiguo, los ejemplos pasan siempre `--config .tfm.hcl`.
+
+> Alternativa a guardar tokens en el fichero: cualquier ajuste puede definirse como variable de entorno con el mismo nombre (`export dst_tfc_token=...`, `export github_token=...`).
 
 ---
 
-## 6. `tf-migrate prepare`: generar la configuración de migración
+## 6. Migrar paso a paso
 
-Desde la **raíz del repositorio**, excluyendo el directorio del bucket (no queremos migrar el estado del propio bucket):
+Todos los comandos se ejecutan desde `~/tfm-work`, con las credenciales de AWS cargadas (las necesita `getstate` para leer el bucket).
 
-```bash
-tf-migrate prepare -skip-dir="s3-backend"
-```
-
-El comando escanea el repositorio, detecta `ec2/` con su backend S3 y su workspace `default`, y te hace varias preguntas. Respuestas típicas:
-
-| Pregunta (aproximada) | Respuesta |
-|---|---|
-| Nombre de la organización de HCP Terraform | `<tu-organizacion>` |
-| ¿Crear una rama local llamada `hcp-migrate-main`? | `yes` |
-| ¿Abrir un pull request? | `yes` |
-
-Resultado:
-
-- Una nueva rama local **`hcp-migrate-main`**.
-- Un directorio **`_hcp-migrate-configs/`** con configuración de Terraform (`main.tf`, `variables.tf`, `workspace_variables_module/`…) que usa el provider `tfe` para crear en HCP Terraform:
-  - un **proyecto** y un **workspace** derivados de la ruta del directorio (para `ec2/` con el workspace `default`, algo como proyecto `ec2` y workspace `ec2_default`);
-  - las **variables** del workspace a partir de las variables de Terraform detectadas.
-- Nada se ha creado todavía en HCP Terraform y tus ficheros `.tf` no han cambiado.
-
-Revisa lo generado antes de continuar:
+### 6.1 Clonar el repositorio
 
 ```bash
-git status
-ls _hcp-migrate-configs/
-cat _hcp-migrate-configs/variables.tf
+./tfm core clone --config .tfm.hcl
 ```
 
-Si quieres cambiar nombres de proyecto o workspace, hazlo ahora en `_hcp-migrate-configs/`.
+Resultado: `~/tfm-work/repos/tf-migrate-example/`.
+
+### 6.2 Detectar configuraciones
+
+```bash
+./tfm core init-repos --config .tfm.hcl
+cat terraform_config_metadata.json
+```
+
+```json
+[
+  {
+    "repo_name": "tf-migrate-example",
+    "config_paths": [
+      {
+        "path": "tf-migrate-example",
+        "workspace_info": {
+          "uses_workspaces": false,
+          "workspace_names": ["default"]
+        }
+      }
+    ]
+  }
+]
+```
+
+Solo aparece la raíz: `s3-backend/` no tiene bloque `backend`, así que se ignora.
+
+### 6.3 Descargar el estado de S3
+
+```bash
+./tfm core getstate --config .tfm.hcl
+ls repos/tf-migrate-example/.terraform/pulled_terraform.tfstate
+```
+
+`tfm` ha ejecutado `terraform init` y `terraform state pull` en el clone. **Este fichero contiene el estado completo, incluidos posibles secretos**: se borra en el paso 6.8.
+
+### 6.4 Crear el workspace
+
+```bash
+./tfm core create-workspaces --config .tfm.hcl
+```
+
+Crea el workspace **`tf-migrate-example`**. Por ser la raíz del repo, el nombre es solo el del repositorio; un subdirectorio `infra/dev` daría `tf-migrate-example-infra-dev`. El workspace se crea en el **Default Project**, con la etiqueta `tfm` y ejecución remota.
+
+### 6.5 Subir el estado
+
+```bash
+./tfm core upload-state --config .tfm.hcl
+```
+
+> Ejecútalo **una sola vez**: cada ejecución sube otra versión del mismo estado.
+
+### 6.6 Conectar el workspace a GitHub
+
+```bash
+./tfm core link-vcs --config .tfm.hcl
+```
+
+`tfm` conecta el workspace `tf-migrate-example` al repositorio `<ORG_GITHUB>/tf-migrate-example` usando `vcs_provider_id`, sin *working directory* porque la configuración está en la raíz. El workspace pasa a ser **VCS-driven**: los runs se lanzan desde GitHub (rama por defecto) y desde la UI.
+
+### 6.7 Quitar el bloque `backend`
+
+```bash
+./tfm core remove-backend --config .tfm.hcl
+```
+
+`tfm` elimina el bloque `backend "s3"` de `backend.tf` en el clone, crea la rama **`update-backend-AAAAMMDD`**, hace commit y push. **No abre el pull request**: créalo tú en GitHub (`update-backend-AAAAMMDD` → `main`).
+
+> Usa `--comment` si prefieres que el bloque quede comentado en vez de borrado.
+
+### 6.8 Limpiar los clones
+
+```bash
+./tfm core cleanup --config .tfm.hcl
+```
+
+Borra `~/tfm-work/repos/`, incluido el `pulled_terraform.tfstate`.
+
+> **Todo en un comando:** `./tfm core migrate --include remove-backend --config .tfm.hcl` ejecuta los pasos 6.1–6.7.
+
+> **La instancia EC2 no se ha tocado.** Solo se ha copiado el estado. El objeto en S3 sigue ahí como copia de seguridad.
 
 ---
 
-## 7. `tf-migrate execute`: migrar el estado
+## 7. Verificar la migración
 
-Opcional, para ver qué haría sin cambiar nada:
+### 7.1 En la interfaz de HCP Terraform
 
-```bash
-tf-migrate execute -dry-run
-```
-
-Ejecuta la migración:
-
-```bash
-tf-migrate execute
-```
-
-`tf-migrate`:
-
-1. Aplica la configuración de `_hcp-migrate-configs/` → crea el proyecto, el workspace y sus variables en HCP Terraform.
-2. **Copia el estado** de `s3://<bucket>/tf-migrate-example/ec2/terraform.tfstate` al nuevo workspace.
-3. **Sustituye** el bloque `backend "s3"` de `ec2/backend.tf` por un bloque `cloud`:
-
-   ```hcl
-   terraform {
-     cloud {
-       organization = "<tu-organizacion>"
-       hostname     = "app.terraform.io"
-       workspaces {
-         project = "ec2"
-         name    = "ec2_default"
-       }
-     }
-   }
-   ```
-
-4. Hace commit en `hcp-migrate-main`, hace push y abre el **pull request** en GitHub.
-
-Al final muestra un resumen:
-
-```
-Migration Summary
-┌───────────────────────────────┬───────┐
-│             Metric            │ Count │
-├───────────────────────────────┼───────┤
-│ Number of Projects Migrated   │     1 │
-│ Number of Directories Skipped │     1 │
-│ Number of New Workspaces      │     1 │
-│ Number of Variables Migrated  │     4 │
-└───────────────────────────────┴───────┘
-
-Workspace URLs:
-https://app.terraform.io/app/<tu-organizacion>/workspaces/ec2_default
-
-Pull Request Link:
-https://github.com/<TU_USUARIO>/tf-migrate-example/pull/1
-```
-
-> **La instancia EC2 no se ha tocado.** Solo se ha copiado el fichero de estado y cambiado el bloque del backend. El objeto en S3 sigue existiendo como copia de seguridad.
-
----
-
-## 8. Verificar la migración
-
-### 8.1 En la interfaz de HCP Terraform
-
-En <https://app.terraform.io> → tu organización:
+Workspace **`tf-migrate-example`**:
 
 | Dónde | Qué comprobar |
 |---|---|
-| **Projects** | Existe el proyecto nuevo |
-| Workspace → **States** | Hay una versión de estado con `aws_instance.demo` y el mismo `id` que anotaste |
-| Workspace → **Variables** | Aparecen `aws_region`, `instance_type`, `instance_name`, `owner` |
+| **Overview** | *Resources*: 2 (`data.aws_ami.al2023` y `aws_instance.demo`) |
+| **States** | Una versión de estado con el mismo `id` de instancia que anotaste |
+| **Settings → Version Control** | Repositorio `<ORG_GITHUB>/tf-migrate-example` conectado |
 
-### 8.2 Dar credenciales de AWS al workspace
+### 7.2 Dar credenciales de AWS al workspace
 
-Por defecto el workspace usa **ejecución remota**: los `plan`/`apply` se ejecutan en HCP Terraform, así que el **workspace** (no tu portátil) necesita credenciales de AWS. `tf-migrate` migra las variables de Terraform, pero **no** las credenciales de AWS. Elige una opción:
+La ejecución es remota, así que el **workspace** necesita credenciales de AWS. Elige una opción:
 
-- **A. Variables de entorno** (rápido): Workspace → *Variables* → *Add variable* → *Environment variable*:
-  `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (marcar *Sensitive*) y, si son temporales, `AWS_SESSION_TOKEN` (*Sensitive*).
-- **B. Credenciales dinámicas OIDC** (recomendado en producción): sin claves estáticas. Ver [Dynamic provider credentials para AWS](https://developer.hashicorp.com/terraform/cloud-docs/workspaces/dynamic-provider-credentials/aws-configuration). Configúralo como *Variable set* para reutilizarlo en muchos workspaces.
-- **C. Ejecución local**: Workspace → *Settings* → *General* → *Execution Mode* → **Local**. El estado vive en HCP Terraform pero el plan se ejecuta en tu máquina con tus credenciales.
+- **Variables de entorno**: Workspace → *Variables* → *Add variable* → *Environment variable*: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (*Sensitive*) y, si son temporales, `AWS_SESSION_TOKEN` (*Sensitive*).
+- **Credenciales dinámicas OIDC** (recomendado en producción, sin claves estáticas): [Dynamic provider credentials para AWS](https://developer.hashicorp.com/terraform/cloud-docs/workspaces/dynamic-provider-credentials/aws-configuration), idealmente como *Variable set*.
 
-### 8.3 Demostrar que no hay cambios
+> `tfm` **no migra variables**. En este ejemplo no hace falta (todas tienen valor por defecto). En proyectos reales, crea las variables de los `.tfvars` en el workspace o en un *Variable set*.
 
-Desde la rama migrada:
+### 7.3 Mergear el cambio de backend
 
-```bash
-git switch hcp-migrate-main
-cd ec2
-rm -rf .terraform          # elimina la referencia cacheada al backend S3
-terraform init
-terraform plan
-```
+Revisa y **mergea el PR** `update-backend-AAAAMMDD` → `main`. El workspace sigue la rama `main`, así que el merge lanza automáticamente un plan.
 
-Resultado esperado:
+### 7.4 Demostrar que no hay cambios
+
+En el run que lanza el merge (o en *Actions → Start new run → Plan only*):
 
 ```
-Running plan in HCP Terraform. Output will stream here.
-...
 No changes. Your infrastructure matches the configuration.
 ```
 
-`No changes` + el mismo `instance_id` = **migración correcta**:
+`No changes` + el mismo `instance_id` en *States* = **migración correcta**.
+
+### 7.5 (Opcional) Usar también el CLI
+
+Para lanzar planes desde tu terminal, añade un bloque `cloud` en `backend.tf`:
+
+```hcl
+terraform {
+  cloud {
+    organization = "<tu-organizacion-hcp>"
+
+    workspaces {
+      name = "tf-migrate-example"
+    }
+  }
+}
+```
 
 ```bash
-terraform output instance_id     # mismo valor que en el paso 4.2
+git pull
+rm -rf .terraform          # elimina la referencia cacheada al backend S3
+terraform login
+terraform init
+terraform plan             # -> No changes
 ```
 
-> Este primer `terraform plan` también sube la configuración al workspace. Hasta entonces, *Start new run* en la UI falla con *"configuration version is missing"*: es normal.
+Con un workspace VCS-driven, el CLI permite `plan` (especulativo) pero no `apply`: los cambios se aplican mergeando en `main`.
 
-### 8.4 (Opcional) Hacer un cambio desde HCP Terraform
+### 7.6 Cerrar la migración
 
-En `ec2/main.tf` cambia el tag `ManagedBy = "terraform-s3-backend"` por `ManagedBy = "hcp-terraform"` y ejecuta:
+1. Mantén el objeto de estado en S3 unos días como copia de seguridad; después bórralo.
+2. Mueve el workspace del *Default Project* a un proyecto propio (*Settings → General → Project*).
 
-```bash
-terraform apply
-```
+---
 
-```
-Apply complete! Resources: 0 added, 1 changed, 0 destroyed.
-```
+## 8. Seguridad
 
-Cambio *in-place*; el ID de la instancia sigue siendo el mismo. El run queda registrado en la pestaña **Runs** del workspace.
-
-### 8.5 Cerrar la migración
-
-1. Revisa y **mergea el pull request** en GitHub. A partir de ahí, `main` usa el bloque `cloud`.
-2. Mantén el objeto de estado en S3 unos días como copia de seguridad. Después puedes borrarlo y, cuando no quede ningún estado, el bucket.
-3. Siguiente paso recomendado: conectar el workspace al repositorio (*Settings → Version Control*) para tener planes en cada PR y applies al hacer merge.
+- **`.tfm.hcl` contiene tokens de HCP Terraform y de GitHub.** Mantenlo fuera del repositorio (este `.gitignore` lo excluye por si acaso) y revoca los tokens al terminar.
+- **`pulled_terraform.tfstate` contiene el estado completo**, en texto plano. Ejecuta `tfm core cleanup` al terminar.
+- Si algún secreto llegó a un commit, **rótalo**: borrar el fichero no lo elimina del historial de git.
 
 ---
 
 ## 9. Limpieza
 
-1. **Destruir la instancia** (desde `ec2/` en la rama migrada):
+1. **Destruir la instancia** (workspace VCS-driven, se hace desde la UI): Workspace → *Settings → Destruction and Deletion* → *Queue destroy plan* → confirma el apply.
+2. **Borrar el workspace**: misma pantalla → *Delete from HCP Terraform*.
+3. **Destruir el bucket**:
 
    ```bash
-   cd ec2
-   terraform destroy
-   cd ..
-   ```
-
-2. **Borrar el workspace**: Workspace → *Settings* → *Destruction and Deletion* → *Delete from HCP Terraform*.
-3. **Borrar el proyecto**: Project → *Settings* → *Delete*.
-4. **Destruir el bucket**:
-
-   ```bash
-   git switch main
    cd s3-backend
    terraform destroy
    ```
 
-5. (Opcional) Cerrar el pull request y borrar la rama `hcp-migrate-main` si no lo mergeaste.
+4. Borra la carpeta `~/tfm-work` y la rama `update-backend-AAAAMMDD` si sigue existiendo.
 
 ---
 
@@ -378,15 +403,17 @@ Cambio *in-place*; el ID de la instancia sigue siendo el mismo. El run queda reg
 
 | Síntoma | Causa | Solución |
 |---|---|---|
-| `prepare` falla por cambios pendientes | Hay ficheros modificados o sin seguimiento en git | `git status`; haz commit o añádelos a `.gitignore` |
-| `prepare` no encuentra `ec2/` o incluye `s3-backend/` | Se ejecutó fuera de la raíz o sin `-skip-dir` | Ejecuta desde la raíz: `tf-migrate prepare -skip-dir="s3-backend"` |
-| Error de GitHub al crear la rama o el PR | `TF_GIT_PAT_TOKEN` no definido o sin scope `repo` | Regenera el token con scope `repo` y vuelve a exportarlo |
-| `ParamValidation: Invalid bucket name` | `REPLACE_ME` sin sustituir o espacios en el nombre | Revisa `ec2/backend.tf` |
-| `ExpiredToken` en AWS | Credenciales temporales caducadas | Renuévalas; verifica con `aws sts get-caller-identity` |
-| `No valid credential sources found` en el plan remoto | El workspace no tiene credenciales de AWS | Paso 8.2 |
-| Terraform sigue hablando con S3 tras la migración | Backend cacheado en `.terraform/` | `rm -rf .terraform && terraform init` |
-| El plan quiere **crear** la instancia | El estado no llegó al workspace | Revisa *States* en la UI; el estado original sigue en S3 para reintentar |
-| `Error acquiring the state lock` | Un run anterior quedó abierto | Workspace → *Runs* → cancelar / descartar |
+| macOS: *"tfm" cannot be opened* | Binario no firmado | `xattr -d com.apple.quarantine tfm` |
+| `clone`: 404 / no encuentra el repositorio | `github_organization` es un usuario, no una organización | Mueve el repo a una organización de GitHub |
+| `clone`: `Directory … already exists, skipping clone` | Quedan clones de una ejecución anterior | `./tfm core cleanup` y vuelve a clonar |
+| `getstate`: falla `terraform init` | Sin credenciales de AWS o bucket incorrecto en `backend.tf` | `aws sts get-caller-identity`; revisa que `backend.tf` esté pusheado con el bucket correcto |
+| `create-workspaces`: `Failed to create workspace tf-migrate-example` | Ya existe un workspace con ese nombre (p. ej. de una prueba anterior) | Bórralo en HCP Terraform o úsalo, y continúa con `upload-state` |
+| `link-vcs`: `Repository doesn't exist or isn't accessible` | La conexión VCS (`vcs_provider_id`) no tiene acceso al repo: autorización revocada o la organización de GitHub no ha aprobado la OAuth App | Reconecta el provider en *Settings → Version Control → Providers* o usa otra conexión con acceso |
+| `remove-backend`: `No new branches were created` | El backend no está en un `.tf` de la raíz del repo | Mantén `backend.tf` en la raíz |
+| `remove-backend`: `Branch 'update-backend-…' already exists` | Ya se ejecutó hoy | Borra la rama local/remota o espera al día siguiente |
+| Plan: `No valid credential sources found` | El workspace no tiene credenciales de AWS | Paso 7.2 |
+| El plan quiere **crear** la instancia | El estado no se subió | Revisa *States* en la UI; repite `getstate` + `upload-state` |
+| El plan quiere **reemplazar** la instancia | Cambio de AMI | La instancia ya ignora cambios de `ami` (`lifecycle.ignore_changes`) |
 | `VPCIdNotSpecified` | No hay VPC por defecto en la región | Añade `subnet_id = "subnet-..."` a `aws_instance.demo` |
 
 ---
@@ -397,19 +424,18 @@ Cambio *in-place*; el ID de la instancia sigue siendo el mismo. El run queda reg
 # Bucket de estado
 cd s3-backend && terraform init && terraform apply && cd ..
 
-# EC2 con backend S3 (tras editar ec2/backend.tf y hacer commit + push)
-cd ec2 && terraform init && terraform apply && cd ..
+# EC2 con backend S3 (tras editar backend.tf y hacer commit + push)
+terraform init && terraform apply
 
-# Autenticación
-terraform login
-export TF_GIT_PAT_TOKEN=<token>
+# tfm (desde ~/tfm-work, con .tfm.hcl y credenciales de AWS)
+./tfm core clone             --config .tfm.hcl
+./tfm core init-repos        --config .tfm.hcl
+./tfm core getstate          --config .tfm.hcl
+./tfm core create-workspaces --config .tfm.hcl
+./tfm core upload-state      --config .tfm.hcl
+./tfm core link-vcs          --config .tfm.hcl
+./tfm core remove-backend    --config .tfm.hcl
+./tfm core cleanup           --config .tfm.hcl
 
-# Migración
-tf-migrate prepare -skip-dir="s3-backend"
-tf-migrate execute -dry-run      # opcional
-tf-migrate execute
-
-# Verificación
-git switch hcp-migrate-main
-cd ec2 && rm -rf .terraform && terraform init && terraform plan   # -> No changes
+# Verificación: credenciales AWS en el workspace, mergear PR update-backend-*, plan -> No changes
 ```

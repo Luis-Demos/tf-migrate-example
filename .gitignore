@@ -2,6 +2,7 @@
 **/.terraform/*
 
 # Ficheros de estado (el estado vive en S3 y, tras la migración, en HCP Terraform)
+# Incluye el pulled_terraform.tfstate que descarga `tfm core getstate`.
 *.tfstate
 *.tfstate.*
 
@@ -34,16 +35,15 @@ terraform.rc
 .env
 .env.*
 
-# Herramientas locales que NO deben subirse (contienen tokens o son binarios)
+# tfm: configuración con tokens, binario y ficheros de trabajo.
+# Lo recomendable es ejecutar tfm desde una carpeta FUERA de este repositorio;
+# estas reglas evitan subirlos por error si se ejecuta aquí.
 .tfm.hcl
 tfm
 terraform_config_metadata.json
-luisRosett/
 
 # Editor / SO
 .DS_Store
 .idea/
 .vscode/
 *.swp
-
-# Nota: `tf-migrate prepare` añade aquí sus propias reglas para _hcp-migrate-configs/

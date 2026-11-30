@@ -2,7 +2,7 @@
 # Ejemplo sencillo: una instancia EC2 gestionada con estado remoto en S3.
 #
 # La instancia se crea primero con el backend S3 y después se migra su estado
-# a HCP Terraform con `tf-migrate`, sin destruir ni recrear nada.
+# a HCP Terraform con `tfm`, sin destruir ni recrear nada.
 ###############################################################################
 
 provider "aws" {

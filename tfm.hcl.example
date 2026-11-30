@@ -1,0 +1,37 @@
+# Plantilla de configuración de tfm para migrar de Terraform CE (backend S3)
+# a HCP Terraform.
+#
+# Cópiala FUERA del repositorio (por defecto tfm lee ~/.tfm.hcl) y rellena los
+# valores. Nunca subas a git la copia con tokens reales.
+#
+#   cp tfm.hcl.example ~/tfm-work/.tfm.hcl
+#
+# Docs: https://hashicorp-services.github.io/tfm/configuration_file/config_file/
+
+# --- Destino: HCP Terraform -------------------------------------------------
+dst_tfc_hostname = "app.terraform.io"
+dst_tfc_org      = "<tu-organizacion-hcp>"
+dst_tfc_token    = "<token-de-usuario-o-equipo-hcp>" # no uses un token de organización
+
+# --- Origen: GitHub ---------------------------------------------------------
+vcs_type            = "github"
+github_token        = "<github-pat>"            # scope `repo` (lectura y escritura)
+github_organization = "<organizacion-github>"   # debe ser una ORGANIZACIÓN, no un usuario
+github_username     = "<tu-usuario-github>"
+
+# Carpeta local donde tfm clona los repositorios (fuera de este repo).
+clone_repos_path = "/Users/<tu-usuario>/tfm-work/repos"
+
+repos_to_clone = [
+  "tf-migrate-example",
+]
+
+# --- tfm core link-vcs ------------------------------------------------------
+# OAuth token ID (ot-...) de la conexión VCS de GitHub en HCP Terraform:
+# Organization Settings → Version Control → Providers.
+vcs_provider_id = "ot-XXXXXXXXXXXXXXXX"
+
+# --- tfm core remove-backend ------------------------------------------------
+commit_message      = "Eliminar el backend S3 tras migrar a HCP Terraform"
+commit_author_name  = "<tu-nombre>"
+commit_author_email = "<tu-email>"

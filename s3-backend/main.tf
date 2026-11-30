@@ -1,9 +1,9 @@
 ###############################################################################
-# Bootstrap: bucket S3 que guarda el estado remoto del ejemplo `ec2/`.
+# Bootstrap: bucket S3 que guarda el estado remoto de la EC2 (raíz del repo).
 #
 # Este directorio usa estado LOCAL a propósito (el bucket no puede guardar su
-# propio estado) y se excluye de la migración con `tf-migrate prepare
-# -skip-dir="s3-backend"`.
+# propio estado). Como no tiene bloque backend, `tfm core init-repos` no lo
+# detecta como configuración a migrar.
 ###############################################################################
 
 terraform {
