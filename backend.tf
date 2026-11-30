@@ -12,11 +12,5 @@
 ###############################################################################
 
 terraform {
-  backend "s3" {
-    bucket       = "tf-migrate-example-state-composed-chigger"
-    key          = "tf-migrate-example/ec2/terraform.tfstate"
-    region       = "eu-west-1"
-    encrypt      = true
-    use_lockfile = true # Bloqueo nativo de S3 (Terraform 1.10+), sin DynamoDB.
-  }
+  
 }
